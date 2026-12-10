@@ -232,7 +232,20 @@ def classify_title(title: str) -> list[tuple[str, str, str]]:
     business_reg_change_only = bool('工商变更' in t and not re.search(r'(?:实际控制人|控制权)(?:发生|拟发生)?变更', t))
     if not service and control_completion_signal and not re.search(r'变更名称|经营范围|注册地址', t) and not business_reg_change_only:
         add('control_completed', 'control', 'HIGH')
-    if not service and re.search(r'股东协议转让.{0,20}过户完成', t):
+    # v4.5.19（第46期实测，缺陷A）：原判据 r'股东协议转让.{0,20}过户完成' 只认
+    # 「股东协议转让…过户完成」这一种语序，两条真实过户完成公告被漏掉：
+    #   301023 奕帆传动「控股股东、实际控制人协议转让公司部分股份过户完成的公告」
+    #          —— 「股东」被「、实际控制人」隔断，匹配不到；
+    #   001206 依依股份「公司股东协议转让部分股份完成过户登记的公告」
+    #          —— 语序是「完成过户」而非「过户完成」，匹配不到。
+    # 结果 300275 梅安森（标题恰为「股东协议转让股份过户完成」）走通完成通路，
+    # 另两条永远进不了 L927，12 号表停在「进行中」且 E 列为空。
+    # 处理：判据改为「协议/股份转让 + 过户 + 完成」三段独立判定，并显式排除
+    # 未完成/终止语义，避免把「尚未完成过户」「终止过户」误当成完成。
+    _transfer_word = re.search(r'协议转让|股份转让协议|股份转让', t)
+    _done_word = re.search(r'过户', t) and re.search(r'完成|办结|办理完毕', t)
+    _not_done = re.search(r'未完成|未能完成|尚未完成|未办理|尚未办理|无法办理|终止|失败|解除|撤回|不予', t)
+    if not service and _transfer_word and _done_word and not _not_done:
         add('control_completed', 'control', 'HIGH')
 
     substantive_control_first = bool(
@@ -929,12 +942,102 @@ class LedgerBuilder:
                     if (ev == 'control_completed' and facts
                             and facts.get('control_result') == '未导致实际控制人变化'
                             and not re.search(r'控制权.{0,8}(?:发生)?变更', title)):
-                        self.pending.append({
-                            'item': f"{a.get('sec_name')}｜{title}",
-                            'reason': '仅为控股股东/实控人协议转让部分股份完成，正文明确未导致控制权变化',
-                            'source': a.get('url'),
-                            'auto_evidence': facts.get('excerpt', '')[:240],
-                            'action': '排除：控制权未变化'})
+                        # v4.5.18（第46期实测）：12/13 号表是「协议转让登记表」，
+                        # 不以控制权变更为前提。此类「协议转让过户完成、但未导致
+                        # 实际控制人变化」的公告，此前一律只记 pending 再 continue，
+                        # 结果 002577 雷柏科技连 case 都没建、300275 梅安森只停在
+                        # first_disclosed，12/13 号表存量行永远停在「进行中」。
+                        # 处理：控制权侧仍按「未变化」排除，但先把该笔协议转让
+                        # 登记入账并写入 completed 事件，交给 12/13 号表通道。
+                        transfer_done = bool(re.search(
+                            r'过户完成|已完成过户|过户登记手续(?:已)?(?:办理)?完成'
+                            r'|(?:标的)?股份(?:转让)?(?:已)?完成过户|完成过户登记',
+                            title + ' ' + str(facts.get('excerpt') or '')))
+                        if transfer_done:
+                            # 阶段性排除只能按「否定/分期」语义判，不能按
+                            # 「部分股份…过户」这种字面组合：标题原文
+                            # 「协议转让公司部分股份过户完成」是整笔完成的
+                            # 标准写法（002577 雷柏科技即因此被误判丢弃）。
+                            staged = re.search(
+                                r'部分(?:标的)?股份[^。]{0,20}(?:尚未|未|待)过户'
+                                r'|第一期[^。]{0,20}(?:尚未|未|待)?过户'
+                                r'|首期[^。]{0,20}(?:尚未|未|待)?过户'
+                                r'|剩余[^。]{0,20}(?:尚未|未)过户',
+                                str(facts.get('excerpt') or ''))
+                            # v4.5.19（第46期实测，缺陷A 配套）：转让方与受让方
+                            # 属同一控制主体的内部划转，不构成对外转让，12/13 号
+                            # 表均不收录。603048 浙江黎明即此类：控股股东的一致
+                            # 行动人佶恒投资「转让给公司实际控制人之一郑晓敏」，
+                            # 真稿未收录，与 601886 江河集团「一致行动人之间内部
+                            # 协议转让」同理（601886 由 build_package 侧按标题
+                            # 「内部」字样过滤，此处按正文受让方身份过滤，互补）。
+                            # 判据只用「转让给…实际控制人之一/本人/其控制的」这类
+                            # 明确指向同一控制主体的表述，不按持股比例或名称相似判断。
+                            internal_transfer = bool(re.search(
+                                r'转让(?:给|至|予)[^。，；]{0,40}(?:实际控制人|实控人)[^。，；]{0,12}'
+                                r'(?:之一|本人|自身|控制的|控制的企业|控制的主体)'
+                                r'|转让(?:给|至|予)[^。，；]{0,30}控股股东[^。，；]{0,12}'
+                                r'(?:本人|自身|控制的|控制的企业)',
+                                ''.join((facts.get('summary') or facts.get('excerpt') or '').split())))
+                            if internal_transfer:
+                                self.pending.append({
+                                    'item': f"{a.get('sec_name')}｜{title}",
+                                    'reason': '受让方为同一控制主体（实际控制人本人或其控制的主体），属内部划转，不构成对外协议转让',
+                                    'source': a.get('url'),
+                                    'auto_evidence': (facts.get('summary') or facts.get('excerpt') or '')[:240],
+                                    'action': '排除：同一控制主体内部划转，不进12/13表'})
+                                continue
+                            if not staged:
+                                t_kinds = ['partial_transfer']
+                                # 标题未点明「控股股东」的股东协议转让，受让方
+                                # 通常即二股东口径，13 号表同步登记。
+                                if not re.search(r'控股股东', title):
+                                    t_kinds.append('second_shareholder')
+                                done_day = facts.get('completion_date') or a['published_on']
+                                facts['completion_date'] = done_day
+                                t_sid = self.add_source(
+                                    'CN_' + a['announcement_id'],
+                                    f"巨潮公告｜{a['published_on']}｜{a['title']}",
+                                    facts.get('excerpt') or a['title'],
+                                    a.get('url', ''), a['published_on'],
+                                    str(pdf_path) if pdf_path.exists() else '')
+                                for t_kind in t_kinds:
+                                    t_deal = self._deal_id(code, t_kind)
+                                    t_case = self.add_case(
+                                        t_deal, code, a.get('sec_name', ''), t_kind,
+                                        note='过户完成公告；未导致控制权变化')
+                                    if a['announcement_id'] not in t_case['source_document_ids']:
+                                        t_case['source_document_ids'].append(a['announcement_id'])
+                                    t_case['facts']['completion_date'] = done_day
+                                    t_case['facts'].setdefault('control_result', '未导致实际控制人变化')
+                                    if facts.get('summary') or facts.get('excerpt'):
+                                        t_case['facts']['summary'] = (facts.get('summary')
+                                                                      or facts.get('excerpt'))
+                                    for fkey in ('target', 'ratio_pct', 'old_controller',
+                                                 'new_controller', 'agreement_date',
+                                                 'price_per_share', 'control_result',
+                                                 'control_ratio_pct', 'transfer_ratio_pct'):
+                                        if facts.get(fkey) not in ('', None, []):
+                                            t_case['facts'][fkey] = facts[fkey]
+                                    self.add_event(
+                                        t_deal, 'completed', done_day, [t_sid],
+                                        status='CONFIRMED',
+                                        announced_on=a['published_on'],
+                                        effective_on=done_day,
+                                        note='过户完成公告：协议转让已完成登记，未导致控制权变化')
+                        # v4.5.20 修复：transfer_done 且非 staged 时，L990-L1027
+                        # 已完成 12/13 号表入账并写 completed 事件，此处不得再
+                        # 追加 pending（同一笔双重记账）；仅未过户完成/分期
+                        # 未完成（staged）的才保留 pending+排除口径。continue
+                        # 无条件保留：防止同一公告再走下方 kind='control'
+                        # 通用流程重复建 case。
+                        if not transfer_done or staged:
+                            self.pending.append({
+                                'item': f"{a.get('sec_name')}｜{title}",
+                                'reason': '仅为控股股东/实控人协议转让部分股份完成，正文明确未导致控制权变化',
+                                'source': a.get('url'),
+                                'auto_evidence': facts.get('excerpt', '')[:240],
+                                'action': '排除：控制权未变化'})
                         continue
                     progress_only = False
                     if ev == 'control_completed' and facts:
@@ -1066,11 +1169,41 @@ class LedgerBuilder:
                                        status='CONFIRMED', announced_on=a['published_on'],
                                        effective_on=facts.get('completion_date', ''),
                                        note='公告正文显示控制权变更已完成')
-                    if progress_only:
+                    # v4.5.17（第46期实测）：12/13 号表是「协议转让登记表」，
+                    # 不以控制权变更为前提。此前完成判定一律要求
+                    # control_result == '实际控制人发生变化'，导致雷柏科技
+                    # （002577，控股股东协议转让过户完成）、梅安森（300275，
+                    # 股东协议转让过户完成）虽公告原文明确写「过户完成」，
+                    # 却只留在 pending 里、存量行状态停在「进行中」，与现场稿
+                    # 「已完成」不一致。这里补一条只针对 12/13 表的完成通道：
+                    # 标题或正文出现「过户完成」即认定该笔协议转让已完成，
+                    # 并把过户完成日写入 completion_date（表格「详式权益变动/
+                    # 收购报告书披露日期」列用实际完成日）。
+                    transfer_completed = False
+                    if kind in ('partial_transfer', 'second_shareholder'):
+                        # 正文用本作用域已有的 facts['excerpt']（公告前两页原文），
+                        # 不引入未定义的 flat。
+                        body = ' '.join(str(facts.get('excerpt') or '').split())
+                        done_re = re.compile(
+                            r'过户完成|已完成过户|过户登记手续(?:已)?(?:办理)?完成'
+                            r'|(?:标的)?股份(?:转让)?(?:已)?完成过户|完成过户登记')
+                        if done_re.search(title) or done_re.search(body):
+                            # 排除「部分过户」「首期过户」等阶段性表述：
+                            # 只有在未出现阶段性限定词时才认定为整笔完成。
+                            staged = re.search(
+                                r'部分(?:标的)?股份.{0,10}过户|第一期.{0,10}过户'
+                                r'|首期.{0,10}过户|剩余.{0,10}(?:尚未|未)过户', body)
+                            if not staged:
+                                transfer_completed = True
+                    if transfer_completed:
+                        self.add_event(deal_id, 'completed', a['published_on'], [sid],
+                                       status='CONFIRMED', announced_on=a['published_on'],
+                                       effective_on=facts.get('completion_date', ''),
+                                       note='公告正文显示协议转让已完成过户登记')
+                    if progress_only and not transfer_completed:
                         self.pending.append({
                             'item': f"{a.get('sec_name')}｜{title}",
-                            'reason': '仅确认部分过户或控制权拟发生变更，正文未确认本次已完成全部控制权变更',
-                            'source': a.get('url'),
+                            'reason': '仅确认部分过户或控制权拟发生变更，正文未确认本次已完成全部控制权变更',                            'source': a.get('url'),
                             'auto_evidence': facts.get('excerpt', '')[:240],
                             'action': '核对是否仅为阶段性进展；完成表暂不新增'})
                     if kind in ('control', 'partial_transfer', 'second_shareholder', 'ma_cash_purchase', 'ma_cash_sale'):

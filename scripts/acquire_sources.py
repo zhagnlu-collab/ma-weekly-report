@@ -31,12 +31,18 @@ CNINFO_KEYWORDS = [
     '重大资产购买', '重大资产出售', '终止重大资产重组', '并购重组审核',
     # Weekly-report roles that the v4 three-keyword set missed in the 2026-W43
     # benchmark: registrations, IPO withdrawals and non-M&A cooperation.
-    '同意注册', '注册批复', '终止上市', '撤回上市', '上市审核终止', '终止筹划', '股权收购', '优先股', '终止筹划', '股权收购', '优先股',
+    '同意注册', '注册批复', '终止上市', '撤回上市', '上市审核终止',
+    '终止筹划', '股权收购', '优先股',
     '增资扩股', '增资引入', '老股转让', '引入战略投资者', '引入投资者',
     '专业投资机构', '私募股权基金', '私募基金', '创业投资', '共同投资',
     '基金份额', '扩募', '合伙协议', '产业投资基金', '股权投资基金', '并购基金', '母基金', '投资基金', '产业基金',
     '增资协议', '参股公司增资', '增资暨关联交易', '向全资孙公司增资', '向全资子公司增资',
     '对子公司增资',
+    # 周报 12/13 号表（协议转让部分股份 / 协议受让成为二股东）专用。
+    # 2026-W46 基准里 12 号表 23 行只命中 6 行、13 号表 10 行只命中 1 行，
+    # 根因是这三类标题用词未被采集：原标题写作「协议转让」「过户完成」
+    # 「股份过户」，而不是「股份转让协议」「权益变动报告书」。
+    '协议转让', '协议受让', '股份过户', '过户完成', '协议转让股份',
 ]
 GROUPS = ['SSE_MOMENTUM', 'SSE_COMMITTEE', 'SZSE_MOMENTUM', 'CNINFO_FULLTEXT',
           'BSE_MOMENTUM', 'CSRC_REGISTRATION']
@@ -101,7 +107,8 @@ def announcement_priority(row: dict) -> tuple[int, str, str]:
 
 
 class Acquirer:
-    def __init__(self, out: Path, start: str, end: str, soffice: Path | None):
+    def __init__(self, out: Path, start: str, end: str, soffice: Path | None,
+                 cninfo_start: str | None = None):
         self.out = out
         self.out.mkdir(parents=True, exist_ok=True)
         # start/end 对外统一为 YYYYMMDD（巨潮 seDate 依赖该格式）；
@@ -110,6 +117,11 @@ class Acquirer:
         self.end = end
         self.start_iso = f'{start[:4]}-{start[4:6]}-{start[6:8]}' if len(start) == 8 else start
         self.end_iso = f'{end[:4]}-{end[4:6]}-{end[6:8]}' if len(end) == 8 else end
+        # 巨潮检索窗口可早于本期窗口：周报 12/13 号表按「首次披露日」回看数月，
+        # 只采本期的公告会导致这两张表整行缺失（2026-W46 实测 12 号表召回 26%）。
+        self.cninfo_start = cninfo_start or start
+        self.cninfo_start_iso = (f'{self.cninfo_start[:4]}-{self.cninfo_start[4:6]}-{self.cninfo_start[6:8]}'
+                                 if len(self.cninfo_start) == 8 else self.cninfo_start)
         self.soffice = soffice
         self.records: list[dict] = []
         self.coverage: list[dict] = []
@@ -217,16 +229,24 @@ class Acquirer:
     def cninfo(self, max_pdf: int = 40):
         sid = 'CNINFO_FULLTEXT'
         endpoint = 'http://www.cninfo.com.cn/new/hisAnnouncement/query'
-        se_date = f'{self.start[:4]}-{self.start[4:6]}-{self.start[6:]}~{self.end[:4]}-{self.end[4:6]}-{self.end[6:]}'
+        se_date = (f'{self.cninfo_start[:4]}-{self.cninfo_start[4:6]}-{self.cninfo_start[6:]}'
+                   f'~{self.end[:4]}-{self.end[4:6]}-{self.end[6:]}')
+        page_size = 50
         all_rows: dict[str, dict] = {}
         group_status = {}
         truncated_groups = {}
-        for kw in CNINFO_KEYWORDS:
+        # 关键词必须先去重再检索：重复项会让同一关键词被查两轮，第二轮把首轮
+        # 合法计数 'N/M' 改写成 'N/M（N 条）'，_is_group_count() 判为非计数后
+        # 误报为分组失败（2026-W46 实测 total_unique 仍正确但 ok=False）。
+        keywords = list(dict.fromkeys(CNINFO_KEYWORDS))
+        for kw in keywords:
             page, pages, total = 1, 1, 0
             kw_rows = []
-            while page <= pages and page <= 20:
+            # 回看窗口会把单组命中放大到数千条；上限按 50 条/页给到 200 页（1 万条/组），
+            # 超过则记入 truncated_groups，不静默截断。
+            while page <= pages and page <= 200:
                 body = urllib.parse.urlencode({
-                    'pageNum': page, 'pageSize': 30, 'column': 'szse', 'tabName': 'fulltext',
+                    'pageNum': page, 'pageSize': page_size, 'column': 'szse', 'tabName': 'fulltext',
                     'plate': '', 'stock': '', 'searchkey': kw, 'secid': '', 'category': '',
                     'trade': '', 'seDate': se_date, 'sortName': '', 'sortType': '',
                     'isHLtitle': 'true',
@@ -245,7 +265,7 @@ class Acquirer:
                     group_status[kw] = 'JSON解析失败'
                     break
                 total = int(obj.get('totalRecordNum') or 0)
-                pages = max(1, (total + 29) // 30)
+                pages = max(1, (total + page_size - 1) // page_size)
                 anns = obj.get('announcements') or []
                 for a in anns:
                     aid = str(a.get('announcementId') or '')
@@ -267,18 +287,28 @@ class Acquirer:
                         all_rows[aid] = row
                     kw_rows.append(row)
                 page += 1
-            group_status[kw] = f'{len(kw_rows)}/{total}'
-            if pages > 20:
-                truncated_groups[kw] = {'declared_pages': pages, 'fetched_pages': 20}
+            # 失败组已在循环内写入 HTTP/JSON 状态，不能被计数覆盖。另外『N/M』是
+            # 正式计数，也不能被追加『（N 条）』——旧版只要 kw 在 group_status 里
+            # 就无条件拼接（重复关键词触发的第二轮即命中此分支），把合法计数污染成
+            # 非计数形态，进而误判分组失败。
+            prev = group_status.get(kw)
+            if prev is not None and not _is_group_count(prev):
+                group_status[kw] = f'{prev}（{len(kw_rows)} 条）'
+            else:
+                group_status[kw] = f'{len(kw_rows)}/{total}'
+            # 只有真的因 200 页上限退出才算截断。旧版用 pages > 20 判定、且把
+            # fetched_pages 硬编码为 200，对 pages=21 这种全部取完的组会误报截断。
+            if page > 200 and page <= pages:
+                truncated_groups[kw] = {'declared_pages': pages, 'fetched_pages': page - 1}
         rows = sorted(all_rows.values(), key=lambda r: (r['published_on'], r['sec_code'] or ''))
-        payload = json.dumps({'period': {'start': self.start, 'end': self.end},
+        payload = json.dumps({'period': {'start': self.cninfo_start, 'end': self.end},
                               'keywords': group_status, 'truncated_groups': truncated_groups,
                               'total_unique': len(rows),
                               'announcements': rows}, ensure_ascii=False, indent=2)
         (self.out / 'cninfo_announcements.json').write_text(payload, encoding='utf-8')
         self.save(sid, 'cninfo_index.json', payload.encode(), endpoint, 'POST',
                   'COMPLETE' if rows else 'LIMITED', records=len(rows),
-                  pages=len(CNINFO_KEYWORDS), params={'seDate': se_date, 'keywords': CNINFO_KEYWORDS})
+                  pages=len(keywords), params={'seDate': se_date, 'keywords': keywords})
         # 下载本期公告原件（限流，保留哈希）。先下载可构成周报里程碑的公告，
         # 避免按时间顺序耗尽配额后漏掉注册、引战或基金合作。
         pdf_dir = self.out / 'cninfo_pdfs'
@@ -299,16 +329,36 @@ class Acquirer:
                 r['pdf_sha256'] = _sha(raw)
                 downloaded += 1
         (self.out / 'cninfo_announcements.json').write_text(
-            json.dumps({'period': {'start': self.start, 'end': self.end},
+            json.dumps({'period': {'start': self.cninfo_start, 'end': self.end},
                         'keywords': group_status, 'truncated_groups': truncated_groups,
                         'total_unique': len(rows),
                         'downloaded_pdfs': downloaded, 'announcements': rows},
                        ensure_ascii=False, indent=2), encoding='utf-8')
         present = sum(1 for r in rows if (pdf_dir / f"{r['announcement_id']}.pdf").is_file())
-        ok = all('HTTP' not in v and '失败' not in v for v in group_status.values()) and not truncated_groups and present == len(rows)
-        self.cover(sid, 'COMPLETE' if ok and rows else 'PARTIAL', endpoint,
-                   f'{len(CNINFO_KEYWORDS)}组关键词检索，去重 {len(rows)} 条，原件就绪 {present}/{len(rows)} 份'
-                   + (f'；截断组 {list(truncated_groups)}' if truncated_groups else ''))
+        # 阻断项只保留两类真失败：分组请求失败、索引因页上限被截断。
+        # 分组计数差额（got<total / got>total）源自 totalRecordNum 翻页间抖动，不计为失败；
+        # PDF 就绪率受 max_pdf 配额限制，属原件留档程度，不反映检索完整性。
+        failed_groups = {k: v for k, v in group_status.items() if not _is_group_count(v)}
+        short_groups, over_groups = {}, {}
+        for k, v in group_status.items():
+            a, _, b = str(v).partition('/')
+            a, b = a.split('（')[0], b.split('（')[0]
+            if a.isdigit() and b.isdigit():
+                got_n, tot_n = int(a), int(b)
+                if got_n < tot_n:
+                    short_groups[k] = f'{got_n}/{tot_n}'
+                elif got_n > tot_n:
+                    over_groups[k] = f'{got_n}/{tot_n}'
+        gaps = len(short_groups) + len(over_groups)
+        ok = not failed_groups and not truncated_groups
+        detail = (f'{len(keywords)}组关键词检索，去重 {len(rows)} 条，'
+                  f'分组计数差额 {gaps} 组（不阻断）')
+        if failed_groups:
+            detail += f'；失败组 {failed_groups}'
+        if truncated_groups:
+            detail += f'；触顶截断组 {list(truncated_groups)}'
+        detail += f'；原件下载 {present} 份（配额 {max_pdf}，不影响检索完整性）'
+        self.cover(sid, 'COMPLETE' if ok and rows else 'PARTIAL', endpoint, detail)
 
     # ---- 尽力而为的补充源 ----
     def best_effort(self):
@@ -356,6 +406,12 @@ class Acquirer:
         return {'sources': self.records, 'coverage': self.coverage}
 
 
+def _is_group_count(v) -> bool:
+    """group_status 的值是否为 'N/M' 计数形式；HTTP/解析失败等异常值返回 False。"""
+    a, sep, b = str(v).partition('/')
+    return bool(sep) and a.isdigit() and b.isdigit()
+
+
 def _strip_tags(s: str) -> str:
     import re
     return re.sub(r'<[^>]+>', '', s)
@@ -382,9 +438,15 @@ def main():
     ap.add_argument('--manifest', required=True, type=Path)
     ap.add_argument('--soffice', type=Path)
     ap.add_argument('--max-pdf', type=int, default=40)
+    ap.add_argument('--cninfo-start',
+                    help='巨潮检索窗口起始日 YYYYMMDD，可早于 --start，用于回看数月前的'
+                         '首次披露公告（周报 12/13 号表需要）；缺省同 --start')
     args = ap.parse_args()
-    result = Acquirer(args.out, args.start, args.end, args.soffice).run(args.max_pdf)
-    result.update({'generated_at': _now(), 'period': {'start': args.start, 'end': args.end},
+    result = Acquirer(args.out, args.start, args.end, args.soffice,
+                      cninfo_start=args.cninfo_start).run(args.max_pdf)
+    result.update({'generated_at': _now(),
+                   'period': {'start': args.start, 'end': args.end,
+                              'cninfo_start': args.cninfo_start or args.start},
                    'limitations': ['列表页只产生候选；关键事实必须回到公告全文',
                                    '来源状态为声明，不等于已完成事实核验']})
     args.manifest.parent.mkdir(parents=True, exist_ok=True)

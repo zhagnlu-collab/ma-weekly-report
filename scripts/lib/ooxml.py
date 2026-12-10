@@ -172,14 +172,20 @@ def patch_cells(sheet_xml: bytes, updates: dict[str, str]) -> tuple[bytes, list[
     return CELL_RE.sub(repl, text).encode('utf-8'), done
 
 
-def add_green_fill(styles_xml: bytes) -> tuple[bytes, int | None]:
-    """在 styles.xml 追加 RGB(226,239,218) 实心填充及对应 cellXf，返回新 xf 索引。"""
+def add_green_fills(styles_xml: bytes, base_indices: list[int]) -> tuple[bytes, dict[int, int]]:
+    """为每个源 cellXf 克隆一个「同数字格式 + 绿色实心填充」的副本。
+
+    返回 (新 styles.xml, {源 xf 索引: 绿色 xf 索引})。
+
+    v4.5.20（第46期实测，缺陷B）：此前只有一个绿色 xf，且强改 numFmtId="0"，
+    新增行的日期列于是退化成常规格式——写进去的 Excel 序列号 46320 显示成
+    46320 而不是日期，而日期列原有的 yyyy/m/d 格式恰恰来自模板行自己的 xf。
+    现在按列保留各自 numFmtId，只额外挂绿色填充，日期列仍是日期格式。
+    """
     text = styles_xml.decode('utf-8')
     m = re.search(r'<fills\s+count="(\d+)"[^>]*>(.*?)</fills>', text, re.S)
     if not m:
-        return styles_xml, None
-    # Some production workbooks carry an incorrect count attribute.  The style
-    # index is the actual ordinal position, so derive it from the XML children.
+        return styles_xml, {}
     fill_idx = len(re.findall(r'<fill\b', m.group(2)))
     new_fill = ('<fill><patternFill patternType="solid">'
                 '<fgColor rgb="FFE2EFDA"/><bgColor indexed="64"/>'
@@ -188,27 +194,81 @@ def add_green_fill(styles_xml: bytes) -> tuple[bytes, int | None]:
             + text[m.end():])
     x = re.search(r'<cellXfs\s+count="(\d+)"[^>]*>(.*?)</cellXfs>', text, re.S)
     if not x:
-        return styles_xml, None
-    xf_idx = len(re.findall(r'<xf\b', x.group(2)))
-    base = re.search(r'<xf\b[^>]*/>|<xf\b[^>]*>.*?</xf>', x.group(2), re.S)
-    tpl = base.group(0) if base else '<xf numFmtId="0" fontId="0" fillId="0" borderId="0"/>'
-    # Appended rows mix sequence numbers, text dates and amounts.  A single
-    # cloned style must not inherit the template row's date format or values
-    # such as “75” render as 1900-03-15 in Excel.
-    tpl = re.sub(r'\snumFmtId="\d+"', ' numFmtId="0"', tpl)
-    if 'numFmtId=' not in tpl:
-        tpl = tpl.replace('<xf ', '<xf numFmtId="0" ', 1)
-    tpl = re.sub(r'\sfillId="\d+"', f' fillId="{fill_idx}"', tpl)
-    tpl = tpl if 'fillId=' in tpl else tpl.replace('<xf ', f'<xf fillId="{fill_idx}" ', 1)
-    tpl = re.sub(r'\sapplyFill="[^"]*"', '', tpl).replace('<xf ', '<xf applyFill="1" ', 1)
-    text = (text[:x.start()] + f'<cellXfs count="{xf_idx + 1}">' + x.group(2) + tpl + '</cellXfs>'
-            + text[x.end():])
-    return text.encode('utf-8'), xf_idx
+        return styles_xml, {}
+    body = x.group(2)
+    xf_all = re.findall(r'<xf\b[^>]*/>|<xf\b[^>]*>.*?</xf>', body, re.S)
+    xf_idx = len(xf_all)
+    added: list[str] = []
+    mapping: dict[int, int] = {}
+    for base_i in sorted({i for i in base_indices if 0 <= i < len(xf_all)}):
+        if base_i in mapping:
+            continue
+        tpl = xf_all[base_i]
+        # 只换填充，保留 numFmtId / fontId / borderId / alignment 等一切原有属性
+        tpl = re.sub(r'\sfillId="\d+"', f' fillId="{fill_idx}"', tpl)
+        if 'fillId=' not in tpl:
+            tpl = tpl.replace('<xf ', f'<xf fillId="{fill_idx}" ', 1)
+        tpl = re.sub(r'\sapplyFill="[^"]*"', '', tpl).replace('<xf ', '<xf applyFill="1" ', 1)
+        mapping[base_i] = xf_idx + len(added)
+        added.append(tpl)
+    if not added:
+        return styles_xml, {}
+    text = (text[:x.start()] + f'<cellXfs count="{xf_idx + len(added)}">' + body + ''.join(added)
+            + '</cellXfs>' + text[x.end():])
+    return text.encode('utf-8'), mapping
+
+
+def add_green_fill(styles_xml: bytes) -> tuple[bytes, int | None]:
+    """兼容旧调用：克隆首个 cellXf 挂绿色，返回其索引。"""
+    out, mapping = add_green_fills(styles_xml, [0])
+    return out, (mapping.get(0) if mapping else None)
+
+
+def row_cell_styles(sheet_xml: bytes, template_row: int) -> dict[str, int]:
+    """读出模板行每个列字母对应的 s 样式索引，供新增行逐列沿用。
+
+    返回 {列字母: cellXf 索引}，与 append_rows(style_map=...) 的键口径一致。
+    """
+    text = sheet_xml.decode('utf-8')
+    styles: dict[str, int] = {}
+    for m in ROW_RE.finditer(text):
+        found = re.search(r'\br="(\d+)"', m.group('attrs'))
+        if not found or int(found.group(1)) != template_row:
+            continue
+        for c in CELL_RE.finditer(m.group('body') or ''):
+            s = re.search(r'\ss="(\d+)"', c.group('attrs') or '')
+            col = re.match(r'([A-Z]+)', c.group('ref'))
+            if s and col:
+                # v4.5.20 修正：键必须是列字母（A/B/C…），append_rows 按列字母查，
+                # 此前写成完整引用 A59 导致 _sm.get('A') 永不命中，新增行退回模板原样式、绿底失效。
+                styles[col.group(1)] = int(s.group(1))
+        break
+    return styles
+
+
+def _row_is_blank(row_xml: str) -> bool:
+    """判断一行是否为纯样式占位行：单元格全部自闭合、无 <v>/<f>/<is>。
+
+    模板表尾部常留这样的占位行（29 个 <c r="X23" s="N"/>），它没有任何值，
+    但会让 append_rows 的 last 取值把它算作「最后一行」，新数据因此接在
+    空行之后，表内永久留下一条空行（第46期 12 号表 R23 即此）。
+    """
+    for m in CELL_RE.finditer(row_xml):
+        body = m.group('body')
+        if body and re.search(r'<(?:v|f|is)\b', body):
+            return False
+    return True
 
 
 def append_rows(sheet_xml: bytes, template_row: int, rows: list[dict[str, str]],
+                style_map: dict[str, int] | None = None,
                 style_index: int | None = None) -> tuple[bytes, int]:
-    """以 template_row 为样式模板追加数据行；单元格引用随行号平移，值按列字母覆盖。"""
+    """以 template_row 为样式模板追加数据行；单元格引用随行号平移，值按列字母覆盖。
+
+    style_map 为 {列字母: 该列要用的 cellXf 索引}，逐列生效——日期列保留日期
+    格式，序号列保留整数格式，文本列保留常规格式。样式映射缺该列时退回
+    style_index（单一样式，旧行为），两者都缺则保留模板行原 s。
+    """
     text = sheet_xml.decode('utf-8')
     row_matches = list(ROW_RE.finditer(text))
     all_rows = list(ROW_TAG_RE.finditer(text))
@@ -221,6 +281,22 @@ def append_rows(sheet_xml: bytes, template_row: int, rows: list[dict[str, str]],
     if tpl is None or not rows:
         return sheet_xml, 0
     tpl_xml = tpl.group(0)
+    # v4.5.21（第46期实测：12 号表 R23 空行）：模板尾部常有纯样式占位行
+    # （29 个 <c s="N"/> 自闭合、无 v/f）。若把占位行算作最后一行，新数据
+    # 会接在它后面，表内永久留下一条空行。先把尾部连续占位行剔除，再从
+    # 最后一个「有数据」的行之后追加，占位槽正好被新行填满。
+    blank_from = None
+    for m in reversed(all_rows):
+        if _row_is_blank(m.group(0)):
+            blank_from = m.start()
+        else:
+            break
+    if blank_from is not None and all_rows:
+        text = text[:blank_from] + text[all_rows[-1].end():]
+        row_matches = list(ROW_RE.finditer(text))
+        all_rows = list(ROW_TAG_RE.finditer(text))
+    if not all_rows:
+        return sheet_xml, 0
     # Template sheets often contain styled but self-closing empty rows after the
     # last data row.  Count those too or appended records reuse an existing r=
     # and become invisible/overwritten in Excel.
@@ -231,9 +307,20 @@ def append_rows(sheet_xml: bytes, template_row: int, rows: list[dict[str, str]],
 
         xml = re.sub(r'\br="([A-Z]+)\d+"', lambda m: f'r="{m.group(1)}{new_r}"', tpl_xml)
         xml = re.sub(r'(<row\s+r=")\d+(")', lambda m: m.group(1) + str(new_r) + m.group(2), xml)
-        if style_index is not None:
-            xml = re.sub(r'(<c\s+r="[A-Z]+\d+"[^>]*?)\ss="\d+"',
-                         lambda m: m.group(1) + f' s="{style_index}"', xml)
+        # v4.5.20（缺陷B）：逐列套样式，不再整行套同一样式。
+        _sm = style_map or {}
+
+        def _restyle(m: re.Match) -> str:
+            col = re.match(r'<c\s+r="([A-Z]+)\d+"', m.group(1))
+            want = _sm.get(col.group(1)) if col else None
+            if want is None:
+                want = style_index
+            if want is None:
+                return m.group(0)
+            return m.group(1) + f' s="{want}"'
+
+        if _sm or style_index is not None:
+            xml = re.sub(r'(<c\s+r="[A-Z]+\d+"[^>]*?)\ss="\d+"', _restyle, xml)
 
         # 模板行中未在 values 指定的单元格必须清空，禁止把上期数值/公式带入本期新增行
         def blank(m: re.Match) -> str:
@@ -242,7 +329,10 @@ def append_rows(sheet_xml: bytes, template_row: int, rows: list[dict[str, str]],
             if not ref_m or ref_m.group(1) in values:
                 return tag
             s_m = re.search(r'\ss="(\d+)"', tag)
-            s_attr = f' s="{style_index}"' if style_index is not None else (
+            want = _sm.get(ref_m.group(1))
+            if want is None:
+                want = style_index
+            s_attr = f' s="{want}"' if want is not None else (
                 f' s="{s_m.group(1)}"' if s_m else '')
             return f'<c r="{ref_m.group(1)}{new_r}"{s_attr}/>'
 
@@ -253,10 +343,13 @@ def append_rows(sheet_xml: bytes, template_row: int, rows: list[dict[str, str]],
             mm = pattern.search(xml)
             if mm:
                 attrs = mm.group(0)
-                if style_index is not None:
-                    attrs = re.sub(r'\ss="\d+"', f' s="{style_index}"', attrs)
+                want = _sm.get(col)
+                if want is None:
+                    want = style_index
+                if want is not None:
+                    attrs = re.sub(r'\ss="\d+"', f' s="{want}"', attrs)
                     if ' s=' not in attrs:
-                        attrs = attrs.replace(f'r="{ref}"', f'r="{ref}" s="{style_index}"', 1)
+                        attrs = attrs.replace(f'r="{ref}"', f'r="{ref}" s="{want}"', 1)
                 xml = pattern.sub(lambda _m: _cell_xml(ref, attrs, val), xml, count=1)
         added.append(xml)
     insert_at = text.rfind('</sheetData>')
@@ -279,34 +372,56 @@ def patch_workbook(src: Path, dst: Path, replacements: dict[str, str],
     target_parts = {parts[k]: v for k, v in sheet_updates.items() if k in parts}
     append_parts = {parts[k]: v for k, v in sheet_appends.items() if k in parts}
     report: dict = {'text_hits': {}, 'cells': {}, 'appended': {}, 'unmatched_sheets': [],
-                    'green_xf': None}
+                    'green_xf': None, 'green_xf_map': {}}
     for k in list(sheet_updates) + list(sheet_appends):
         if k not in parts:
             report['unmatched_sheets'].append(k)
     green_xf = None
+    # v4.5.20（缺陷B）：先读出每个待追加 sheet 的模板行逐列样式，再按这些
+    # 源 cellXf 各克隆一个绿色副本，使新增行既上绿底又保留原列格式。
+    append_style_maps: dict[str, dict[str, int]] = {}
+    append_style_raw: dict[str, dict[str, int]] = {}
     dst.parent.mkdir(parents=True, exist_ok=True)
     with ZipFile(src) as zin, ZipFile(dst, 'w', ZIP_DEFLATED) as zout:
         infos = zin.infolist()
+        base_styles: set[int] = set()
+        if green_new_rows and append_parts:
+            for part, (tpl_row, _rows) in append_parts.items():
+                try:
+                    raw_styles = row_cell_styles(zin.read(part), tpl_row)
+                except KeyError:
+                    raw_styles = {}
+                append_style_raw[part] = raw_styles
+                base_styles.update(raw_styles.values())
+        styles_map: dict[int, int] = {}
         if green_new_rows and append_parts:
             for info in infos:
                 if info.filename == 'xl/styles.xml':
-                    _, green_xf = add_green_fill(zin.read(info.filename))
-                    report['green_xf'] = green_xf
+                    _, styles_map = add_green_fills(zin.read(info.filename),
+                                                    sorted(base_styles) or [0])
                     break
+        if styles_map:
+            green_xf = next(iter(styles_map.values()))
+            report['green_xf'] = green_xf
+            report['green_xf_map'] = {str(k): v for k, v in styles_map.items()}
+            for part, raw_styles in append_style_raw.items():
+                append_style_maps[part] = {col: styles_map.get(s, s)
+                                           for col, s in raw_styles.items()}
         for info in infos:
             raw = zin.read(info.filename)
             if info.filename.endswith(XML_PARTS):
                 raw, hits = _patch_text_nodes(raw, replacements)
                 for key, n in hits.items():
                     report['text_hits'][key] = report['text_hits'].get(key, 0) + n
-            if info.filename == 'xl/styles.xml' and green_xf is not None:
-                raw, _ = add_green_fill(raw)
+            if info.filename == 'xl/styles.xml' and styles_map:
+                raw, _ = add_green_fills(raw, sorted(base_styles) or [0])
             if info.filename in target_parts:
                 raw, cells = patch_cells(raw, target_parts[info.filename])
                 report['cells'][info.filename] = cells
             if info.filename in append_parts:
                 tpl, rows = append_parts[info.filename]
-                raw, n = append_rows(raw, tpl, rows, green_xf)
+                raw, n = append_rows(raw, tpl, rows,
+                                     style_map=append_style_maps.get(info.filename))
                 report['appended'][info.filename] = n
             zout.writestr(info, raw)
     return report

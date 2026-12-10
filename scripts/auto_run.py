@@ -115,6 +115,20 @@ def resolve_root(args) -> Path:
     return default
 
 
+def is_lock_file(p: Path) -> bool:
+    """判断是否为办公软件的临时锁文件，必须排除在上期模板之外。
+
+    两类锁文件都要排除：
+      - Microsoft Office / WPS 打开文档时生成的 `~$` 前缀锁文件；
+      - WPS 在 macOS 上生成的 `.~` 前缀锁文件（第46期实测：第45期目录残留
+        5 个 `.~xxx.xlsx/.docx`，每个仅 160 余字节，不是合法 OOXML）。
+    第46期盲测首跑即因只过滤 `~$`、漏掉 `.~` 而误判 TEMPLATE_UNREADABLE，
+    把可正常运行的期次挡在 PLAN 阶段之外。
+    """
+    name = p.name
+    return name.startswith('~$') or name.startswith('.~')
+
+
 def preflight_template(files: list[Path]) -> list[str]:
     """模板可读性预检，返回不可读文件说明清单。
 
@@ -151,7 +165,7 @@ def prepare_template_snapshot(root: Path, prev: Path, end: str, out: Path) -> tu
     out.mkdir(parents=True, exist_ok=True)
     source_files = sorted(
         p for p in prev.iterdir()
-        if p.is_file() and p.suffix.lower() in NATIVE and not p.name.startswith('~$'))
+        if p.is_file() and p.suffix.lower() in NATIVE and not is_lock_file(p))
     if not source_files:
         raise StageFailure(f'上期目录无原生 Office 文件: {prev}')
     unreadable = preflight_template(source_files)

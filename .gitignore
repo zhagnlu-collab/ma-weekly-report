@@ -1,3 +1,4 @@
+# ---- 远端既有规则 ----
 .DS_Store
 __pycache__/
 *.py[cod]
@@ -5,3 +6,11 @@ __pycache__/
 *.bak.*
 *.log
 .env
+
+# ---- 本轮追加：本地版本备份与运行产物不进库 ----
+SKILL.md.bak*
+*.bak-*
+.weekly-runs/
+.workbuddy-ai/
+building/
+out/

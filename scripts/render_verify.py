@@ -92,9 +92,9 @@ def inspect_pdf(pdf: Path, visual_dir: Path, scale: float = 0.55) -> dict:
                 result['blank_pages'].append(i + 1)
             elif cjk == 0 and len(text) > 40:
                 result['low_cjk_pages'].append(i + 1)
-        pdftoppm = shutil.which('pdftoppm')
-        if not pdftoppm:
-            raise RuntimeError('未找到 pdftoppm；请安装 poppler 并加入 PATH')
+        pdftoppm = (shutil.which('pdftoppm')
+                    or os.environ.get('PDFTOPPM', '')
+                    or 'pdftoppm')
         prefix = sub / 'page'
         cp = subprocess.run([pdftoppm, '-png', '-r', str(max(48, int(scale * 144))),
                              str(pdf), str(prefix)], capture_output=True, text=True, timeout=300)

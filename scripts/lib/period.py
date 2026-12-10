@@ -166,6 +166,11 @@ def text_replacements(p: Period) -> dict[str, str]:
         return (f'{d.year}年{d.month:02d}月{d.day:02d}日' if pad
                 else f'{d.year}年{d.month}月{d.day}日')
 
+    def num(d: date, sep: str, pad: bool = True) -> str:
+        """点分/斜杠区间里单个日期：pad=True 得 2026.11.08，False 得 2026.11.8。"""
+        return (f'{d.year}{sep}{d.month:02d}{sep}{d.day:02d}' if pad
+                else f'{d.year}{sep}{d.month}{sep}{d.day}')
+
     r: dict[str, str] = {}
 
     def put(old: str, new: str):
@@ -177,10 +182,12 @@ def text_replacements(p: Period) -> dict[str, str]:
 
     # 文件名/页眉中的紧凑区间与三种常见日期写法
     put(p.prev_span_token, p.span_token)
-    put(f'{ps.year}.{ps.month:02d}.{ps.day:02d}-{pe.year}.{pe.month:02d}.{pe.day:02d}',
-        f'{s.year}.{s.month:02d}.{s.day:02d}-{e.year}.{e.month:02d}.{e.day:02d}')
-    put(f'{ps.year}/{ps.month:02d}/{ps.day:02d}-{pe.year}/{pe.month:02d}/{pe.day:02d}',
-        f'{s.year}/{s.month:02d}/{s.day:02d}-{e.year}/{e.month:02d}/{e.day:02d}')
+    # 点分/斜杠区间：源文档既可能写 2026.11.08-2026.11.14，也可能写 2026.11.8-2026.11.14，
+    # 两种都要登记，否则不补零写法会漏匹配（46 期真稿段落「（2026.11.8-2026.11.14）」即此）。
+    for _sep in ('.', '/'):
+        for _pad in (True, False):
+            put(f'{num(ps, _sep, _pad)}-{num(pe, _sep, _pad)}',
+                f'{num(s, _sep, _pad)}-{num(e, _sep, _pad)}')
     put(f'{cn(ps)}至{cn(pe)}', f'{cn(s)}至{cn(e)}')
     put(f'{cn(ps, True)}至{cn(pe, True)}', f'{cn(s, True)}至{cn(e, True)}')
     put(f'{cn(ps)}-{cn(pe)}', f'{cn(s)}-{cn(e)}')
