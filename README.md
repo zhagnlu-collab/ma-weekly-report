@@ -16,6 +16,40 @@
 
 交易所、巨潮和证监会公开信息可通过脚本或浏览器查询，无须专用 MCP。关键事实须回到公告或官方页面核验。
 
+## 两个微信公众号的交叉核对（每期必做）
+
+除结构化数据源外，每期周报还须与**两个独立的微信公众号**做漏项体检。二者是**两个不同来源，两套都要核对，不得互相替代**；任一来源未核对不得交付。
+
+| 来源 | 公众号标识 | 发布节奏 | 在 Skill 中的位置 |
+|---|---|---|---|
+| **并购之友** | `gh_dbba67cb3d38`（`biz=MzY5NjE3MTk0Mw==`） | 每日一期（早间） | [SKILL.md](SKILL.md) 第 291–302 行 |
+| **并购重组号** | `gh_c028dbec96b8`（`biz=MzUzMDA0ODU2NA==`） | 每日**两期**：晚间速报 21:00 前后 + 次日简讯 09:30 前后 | [SKILL.md](SKILL.md) 第 277–289 行 |
+
+定位是**第三方独立覆盖，不是权威源**：只用来发现漏项，**不直接改单元格**，一切以公告原文为准。判定结论分 E / F / A / B / C / D 六类，优先级 E→F→A；两家数字冲突时**不择一，回公告原文**，差集按并集处理。细则见 [references/workbooks.md](references/workbooks.md)「与『并购之友』日报交叉核对」「与『并购重组号』交叉核对」两节。
+
+### 抓取通路（TikHub）
+
+**TikHub 在本仓库中是脚本内的 HTTP 接口调用，不是 MCP server。** 不需要在 MCP 设置里配置，只需提供环境变量：
+
+```bash
+export TIKHUB_API_KEY="***"   # 仅走环境变量，不写入文件、不进日志、不进记忆
+```
+
+| 用途 | 方法 | 说明 |
+|---|---|---|
+| 单篇文章正文 | `GET https://mp.weixin.qq.com/s/{id}`，移动端 UA | **无需 key**，正文在 `id="js_content"`，由 `scripts/fetch_mgy.py --url` 处理 |
+| 历史文章列表 | `POST https://api.tikhub.io/api/v1/wechat_mp/v2/fetch_account_articles` | 需 `Authorization: Bearer $TIKHUB_API_KEY`，body `{"username":"gh_xxx","raw":false}`，翻页用返回的 `next_offset` |
+
+```bash
+python3 scripts/fetch_mgy.py --account-articles --gh gh_dbba67cb3d38 --pages 2 --out mgy_list.json
+python3 scripts/fetch_mgy.py --url "https://mp.weixin.qq.com/s/{id}" --out mgy_YYYYMMDD.json
+python3 scripts/crosscheck_period.py --period-dir "<周报目录>" --dailies . --out crosscheck_period.json
+```
+
+已知不可用路径，**不要重试**：`mp/profile_ext?action=getmsg` 无 cookie 返回 `{"ret":-3,"errmsg":"no session"}`；搜狗微信搜索无时间字段、结果混杂；对微信文章直接网页抓取（`web_fetch`）会被「环境异常」验证页（`wappoc_appmsgcaptcha`）拦截，**必须走脚本移动端 UA 通道**。
+
+`scripts/` 下配套四个脚本：`fetch_mgy.py`（抓取+解析）、`crosscheck_daily.py`（单期双向差集）、`crosscheck_fields.py`（字段级比对，区分 `CONFLICT` 与 `SCOPE`）、`crosscheck_period.py`（一期×全部日报批量入口）。
+
 ## 安装
 
 ### 1. 安装 skill
