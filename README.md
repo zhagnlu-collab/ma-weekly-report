@@ -25,6 +25,8 @@
 | **并购之友** | `gh_dbba67cb3d38`（`biz=MzY5NjE3MTk0Mw==`） | 每日一期（早间） | [SKILL.md](SKILL.md) 第 291–302 行 |
 | **并购重组号** | `gh_c028dbec96b8`（`biz=MzUzMDA0ODU2NA==`） | 每日**两期**：晚间速报 21:00 前后 + 次日简讯 09:30 前后 | [SKILL.md](SKILL.md) 第 277–289 行 |
 
+> 上表行号以 **SKILL.md v4.5.19（164,211 B / 1,073 行）** 为基准。SKILL.md 改版后行号会漂移，检索请以「每期必做」小节标题（`并购之友` / `并购重组号`）为准，不以行号为准。
+
 定位是**第三方独立覆盖，不是权威源**：只用来发现漏项，**不直接改单元格**，一切以公告原文为准。判定结论分 E / F / A / B / C / D 六类，优先级 E→F→A；两家数字冲突时**不择一，回公告原文**，差集按并集处理。细则见 [references/workbooks.md](references/workbooks.md)「与『并购之友』日报交叉核对」「与『并购重组号』交叉核对」两节。
 
 ### 抓取通路（TikHub）
@@ -37,8 +39,10 @@ export TIKHUB_API_KEY="***"   # 仅走环境变量，不写入文件、不进日
 
 | 用途 | 方法 | 说明 |
 |---|---|---|
-| 单篇文章正文 | `GET https://mp.weixin.qq.com/s/{id}`，移动端 UA | **无需 key**，正文在 `id="js_content"`，由 `scripts/fetch_mgy.py --url` 处理 |
-| 历史文章列表 | `POST https://api.tikhub.io/api/v1/wechat_mp/v2/fetch_account_articles` | 需 `Authorization: Bearer $TIKHUB_API_KEY`，body `{"username":"gh_xxx","raw":false}`，翻页用返回的 `next_offset` |
+| 单篇文章正文（两家通用） | `GET https://mp.weixin.qq.com/s/{id}`，移动端 UA | **无需 key**，正文在 `id="js_content"`，由 `scripts/fetch_mgy.py --url` 处理。「并购重组号」只走这条通道 |
+| 历史文章列表（**仅「并购之友」**） | `POST https://api.tikhub.io/api/v1/wechat_mp/v2/fetch_account_articles` | 需 `Authorization: Bearer $TIKHUB_API_KEY`，body `{"username":"gh_dbba67cb3d38","raw":false}`，翻页用返回的 `next_offset` |
+
+两家的抓取通道不同，不要混用：**「并购重组号」不需要 TikHub**（按文章链接直取即可）；**TikHub 只用于「并购之友」的历史列表枚举**。
 
 ```bash
 python3 scripts/fetch_mgy.py --account-articles --gh gh_dbba67cb3d38 --pages 2 --out mgy_list.json
