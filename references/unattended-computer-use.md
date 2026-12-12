@@ -60,7 +60,7 @@ python scripts/test_auto_run.py
 
 1. 先完整跑一次 `auto_run.py --as-of YYYY-MM-DD`，得到结构完整的默认成果包与 `source-manifest.json` 覆盖矩阵。
 2. 若覆盖矩阵含 `LIMITED/PARTIAL/NOT_RUN`，用 Chrome 按缺口补查官方入口，把原始响应、公告 PDF、页数/记录数和覆盖证据写回 `sources/` 与 `source-manifest.json`；再以同一日期重跑主入口刷新事件台账。不得以接口零返回宣告无案例。
-3. 若需消除内容层例外，用 `apply_workbook_mutations.py` 等辅助工具把已确认事件写入工作副本；Word 新增/修改使用 HTLH 修订；不得保留与本期台账矛盾的旧数字、旧案例、旧状态或无证据推断。
+3. 若需消除内容层例外，用 `apply_workbook_mutations.py` 等辅助工具把已确认事件写入工作副本；Word 需要留修订时使用[本期确认的比较基线和修订人](deliverables.md)；不得保留与本期台账矛盾的旧数字、旧案例、旧状态或无证据推断。
 4. 按第 5 节逐个打开 13 个 Excel，使用「公式→立即计算」，保存并关闭。重算后公式不得无缓存值或保留 `#REF!/#VALUE!/#DIV/0!/#NAME?/#N/A`；确无业务的零分母用精确单元格修复，不整表豁免。
 5. 按第 6、7 节打开周报 Word、动态 Word 和 PPT，先读状态栏原生页数/幻灯片数，再导出「最适合打印」PDF；两份 Word 各登记一次，PPT 登记一次。
 6. 如 PDF 页数与原生页数不符，删除该次 PDF 并重导出；不得用 LibreOffice 结果替代。三份登记齐全后用 `--pdf-source-dir` 重跑主入口。

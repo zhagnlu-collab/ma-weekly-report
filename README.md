@@ -2,9 +2,11 @@
 
 面向 A 股并购重组周报编制的 Codex Skill（v4.5.21），支持按统计截止日采集数据、更新底表并生成 Word/PDF/PPT，具体规则以 [SKILL.md](SKILL.md) 为准，成果须经复核后使用，不代表任何机构的官方口径或法律意见。
 
+底表续编、公告入表及进展列写法见[工作簿规则](references/workbooks.md)。按往期模板编制 Word、PPT 并交付修订稿的口径见[交付规范](references/deliverables.md)。
+
 ## MCP 与数据能力
 
-**Wind MCP 与同花顺 iFinD MCP 至少配置一套，推荐双配交叉验证；见微公告检索可选。**
+**自动取数建议配置 Wind MCP 或同花顺 iFinD MCP。** 已有 Wind Excel 登录权限时可走备选取数流程，见微公告检索可选。
 
 | 数据源 | 用途 | 对应 Skill |
 |---|---|---|
@@ -12,7 +14,7 @@
 | [同花顺 iFinD MCP](https://mcp.51ifind.com/#/profile) | 行情、行业、公司资料及公告资讯 | `ifind-finance-data` |
 | [见微数据](https://www.jianweidata.com)（可选） | 公告全文与披露细节补充核验 | `jianwei-agent-search` |
 
-上述服务需自行配置账号及授权，不包含在本仓库中。连接后先做一次只读查询，确认可用；密钥勿提交到仓库。
+上述服务需自行配置账号及授权，不包含在本仓库中。连接后先做一次只读查询确认可用。若 MCP 暂时不可用，可读取已保存的 Wind Excel 取数结果，按实际交易日、复权口径、返回列和单位回填。
 
 交易所、巨潮和证监会公开信息可通过脚本或浏览器查询，无须专用 MCP。关键事实须回到公告或官方页面核验。
 
@@ -51,7 +53,7 @@ python3 -m pip install \
 
 ### 4. 配置 MCP
 
-在 Codex 的 MCP / 连接器设置中完成以下至少一套配置：
+使用 MCP 自动取数时，在 Codex 的 MCP / 连接器设置中配置 Wind MCP 或同花顺 iFinD MCP：
 
 1. Wind MCP；或
 2. 同花顺 iFinD MCP。
