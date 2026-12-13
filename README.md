@@ -1,6 +1,6 @@
 # ma-weekly-report
 
-面向 A 股并购重组周报编制的 Codex Skill（v4.5.21），支持按统计截止日采集数据、更新底表并生成 Word/PDF/PPT，具体规则以 [SKILL.md](SKILL.md) 为准，成果须经复核后使用，不代表任何机构的官方口径或法律意见。
+面向 A 股并购重组周报编制的 Codex Skill（v4.5.22），支持按统计截止日采集数据、更新底表并生成 Word/PDF/PPT，具体规则以 [SKILL.md](SKILL.md) 为准，成果须经复核后使用，不代表任何机构的官方口径或法律意见。
 
 底表续编、公告入表及进展列写法见[工作簿规则](references/workbooks.md)。按往期模板编制 Word、PPT 并交付修订稿的口径见[交付规范](references/deliverables.md)。
 
